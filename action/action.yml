@@ -1,0 +1,76 @@
+name: MaskPlane Anonymize
+description: Runs a MaskPlane anonymization job for a project and reports the job status and entry hash.
+
+inputs:
+  api-key:
+    description: MaskPlane API key (from the dashboard).
+    required: true
+  project:
+    description: Project name or ID to run.
+    required: true
+  api-url:
+    description: MaskPlane API base URL.
+    required: false
+    default: "https://api.maskplane.com"
+  version:
+    description: CLI version to use — a release tag (e.g. v0.1.0) or "latest".
+    required: false
+    default: "latest"
+
+outputs:
+  status:
+    description: Final job status.
+    value: ${{ steps.run.outputs.status }}
+  entry_hash:
+    description: Hash of the masked entry.
+    value: ${{ steps.run.outputs.entry_hash }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve CLI version
+      id: resolve
+      shell: bash
+      run: |
+        v="${{ inputs.version }}"
+        if [ "$v" = "latest" ]; then
+          v=$(curl -fsSL "https://api.github.com/repos/maskplane/action/releases/latest" \
+               | grep -o '"tag_name": *"[^"]*"' | head -1 | sed -E 's/"tag_name": *"([^"]*)".*/\1/')
+        fi
+        echo "version=$v" >> "$GITHUB_OUTPUT"
+        echo "Using CLI version: $v"
+
+    - name: Download MaskPlane CLI
+      shell: bash
+      run: |
+        set -e
+        curl -f -o maskplane "https://github.com/maskplane/action/releases/download/${{ steps.resolve.outputs.version }}/maskplane-linux-amd64"
+        chmod +x maskplane
+
+    - name: Authenticate
+      shell: bash
+      run: |
+        set -e
+        ./maskplane login "${{ inputs.api-key }}" --api-url "${{ inputs.api-url }}"
+
+    - name: Run anonymization job
+      id: run
+      shell: bash
+      run: |
+        set -e
+        # --json writes a single-line JSON object to stdout on success; on failure
+        # the CLI prints the error to stderr and exits non-zero.
+        if ! ./maskplane run --project "${{ inputs.project }}" --json > /tmp/mp-run.json; then
+          echo "MaskPlane run failed (non-zero exit)"
+          cat /tmp/mp-run.json 2>/dev/null || true
+          exit 1
+        fi
+        cat /tmp/mp-run.json
+        status=$(jq -r '.status' /tmp/mp-run.json)
+        entry_hash=$(jq -r '.entry_hash // ""' /tmp/mp-run.json)
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+        echo "entry_hash=$entry_hash" >> "$GITHUB_OUTPUT"
+        if [ "$status" != "success" ]; then
+          echo "Job status is '$status' (expected 'success')"
+          exit 1
+        fi
